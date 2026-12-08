@@ -3,30 +3,36 @@ name: Build Ghidra for Termux (Bionic ARM64)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-24.04            # x86_64 — NDK host binaries live here
+    # x86_64 runner: NDK host binaries are linux-x86_64
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
 
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 1 }
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - uses: actions/setup-java@v4
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '25'
           cache: gradle
 
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
-      - name: Install build tools
+      - name: Install native build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -37,35 +43,66 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.3.11579264"
           echo "NDK=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
-      - name: Configure NDK clang as cross-compiler
+      - name: Verify NDK compiler
         run: |
-          echo "CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"   >> "$GITHUB_ENV"
-          echo "CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang++" >> "$GITHUB_ENV"
-          echo "AR=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"   >> "$GITHUB_ENV"
-          echo "RANLIB=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ranlib" >> "$GITHUB_ENV"
-          echo "GRADLE_OPTS=-Xmx4g" >> "$GITHUB_ENV"
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" --version
 
-      - run: chmod +x gradlew
+      - name: Write Gradle init script for NDK toolchain
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat > "$HOME/.gradle/init.gradle" << 'EOF'
+          allprojects {
+              afterEvaluate { p ->
+                  if (p.plugins.hasPlugin('cpp') || p.plugins.hasPlugin('c')) {
+                      p.model {
+                          toolChains {
+                              ndkClang(Clang) {
+                                  path System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/bin'
+                                  eachPlatform {
+                                      cCompiler.withArguments { args ->
+                                          args << '--target=aarch64-linux-android21'
+                                          args << '--sysroot=' + System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/sysroot'
+                                      }
+                                      cppCompiler.withArguments { args ->
+                                          args << '--target=aarch64-linux-android21'
+                                          args << '--sysroot=' + System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/sysroot'
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
 
-      - name: Fetch dependencies
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Fetch Ghidra build dependencies
         run: ./gradlew --no-daemon -I gradle/support/fetchDependencies.gradle
 
       - name: Build native components (Bionic ARM64)
         run: ./gradlew --no-daemon buildNatives_linux_arm_64
+        env:
+          GRADLE_OPTS: -Xmx4g
 
-      - name: Sanity-check the decompiler is Bionic, not glibc
+      - name: Sanity-check decompiler binary
         run: |
           BIN=$(find . -path '*/os/linux_arm_64/decompile' -type f | head -1)
           echo "Binary: $BIN"
           file "$BIN"
           readelf -d "$BIN" | grep NEEDED
           # libc.so   → Bionic  ✅
-          # libc.so.6 → glibc   ❌ (means CC/CXX override didn't take)
+          # libc.so.6 → glibc   ❌ (init script failed to apply)
 
-      - name: Build full distribution
+      - name: Build full Ghidra distribution
         run: ./gradlew --no-daemon buildGhidra
+        env:
+          GRADLE_OPTS: -Xmx4g
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
           name: ghidra-termux-arm64
           path: build/dist/*
