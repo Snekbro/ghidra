@@ -58,6 +58,10 @@ jobs:
                           toolChains {
                               ndkClang(Clang) {
                                   path System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/bin'
+
+                                  // DECLARE that this toolchain can build for the target platform
+                                  target('linux_arm_64')
+
                                   eachPlatform {
                                       cCompiler.withArguments { args ->
                                           args << '--target=aarch64-linux-android21'
