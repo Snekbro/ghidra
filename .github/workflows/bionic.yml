@@ -47,6 +47,47 @@ jobs:
         run: |
           "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang" --version
 
+      - name: Create NDK clang wrapper scripts
+        run: |
+          set -euo pipefail
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          W="$HOME/ndk-wrapper/bin"
+          mkdir -p "$W"
+
+          # A wrapper script exec'ing the NDK cross-clang with its ORIGINAL
+          # basename preserved is critical: clang infers --target/--sysroot and
+          # the Bionic include paths from argv[0].  A plain symlink named "clang"
+          # would lose that inference and fall back to host glibc headers.
+          cat > "$W/clang" <<'EOF'
+          #!/bin/sh
+          exec "$NDK_BIN/aarch64-linux-android21-clang" "$@"
+          EOF
+
+          cat > "$W/clang++" <<'EOF'
+          #!/bin/sh
+          exec "$NDK_BIN/aarch64-linux-android21-clang++" "$@"
+          EOF
+
+          cat > "$W/ar" <<'EOF'
+          #!/bin/sh
+          exec "$NDK_BIN/llvm-ar" "$@"
+          EOF
+
+          cat > "$W/ranlib" <<'EOF'
+          #!/bin/sh
+          exec "$NDK_BIN/llvm-ranlib" "$@"
+          EOF
+
+          chmod +x "$W/"*
+
+          echo "NDK_BIN=$BIN" >> "$GITHUB_ENV"
+          echo "NDK_WRAPPER=$W" >> "$GITHUB_ENV"
+
+      - name: Verify wrapper scripts
+        run: |
+          "$NDK_WRAPPER/clang" --version
+          "$NDK_WRAPPER/clang" -dumpmachine || true
+
       - name: Write Gradle init script for NDK toolchain
         run: |
           mkdir -p "$HOME/.gradle"
@@ -57,21 +98,10 @@ jobs:
                       p.model {
                           toolChains {
                               ndkClang(Clang) {
-                                  path System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/bin'
-
-                                  // DECLARE that this toolchain can build for the target platform
+                                  // Wrapper dir; clang/clang++ there exec the NDK
+                                  // cross compilers and set target+sysroot themselves.
+                                  path System.getenv('NDK_WRAPPER')
                                   target('linux_arm_64')
-
-                                  eachPlatform {
-                                      cCompiler.withArguments { args ->
-                                          args << '--target=aarch64-linux-android21'
-                                          args << '--sysroot=' + System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/sysroot'
-                                      }
-                                      cppCompiler.withArguments { args ->
-                                          args << '--target=aarch64-linux-android21'
-                                          args << '--sysroot=' + System.getenv('NDK') + '/toolchains/llvm/prebuilt/linux-x86_64/sysroot'
-                                      }
-                                  }
                               }
                           }
                       }
@@ -97,8 +127,8 @@ jobs:
           echo "Binary: $BIN"
           file "$BIN"
           readelf -d "$BIN" | grep NEEDED
-          # libc.so   → Bionic  ✅
-          # libc.so.6 → glibc   ❌ (init script failed to apply)
+          # libc.so   -> Bionic  OK
+          # libc.so.6 -> glibc   (means wrapper didn't take)
 
       - name: Build full Ghidra distribution
         run: ./gradlew --no-daemon buildGhidra
