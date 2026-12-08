@@ -20,6 +20,13 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Patch Bionic PAGE_SIZE macro collision
+        run: |
+          F=Ghidra/Features/Decompiler/src/decompile/cpp
+          sed -i 's|^#include "sleighbase.hh"$|#include "sleighbase.hh"\n\n/* Bionic <sys/user.h> defines a PAGE_SIZE macro; avoid collision with PcodeCacher::PAGE_SIZE */\n#undef PAGE_SIZE|' "$F/sleigh.hh"
+          sed -i 's|^#include "loadimage.hh"$|#include "loadimage.hh"\n\n/* Bionic <sys/user.h> defines a PAGE_SIZE macro */\n#undef PAGE_SIZE|' "$F/sleigh.cc"
+          grep -n "undef PAGE_SIZE" "$F/sleigh.hh" "$F/sleigh.cc"
+
       - name: Set up JDK 25
         uses: actions/setup-java@v4
         with:
